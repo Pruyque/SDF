@@ -1,5 +1,5 @@
 #include <Windows.h>
-#include "../../gldl.h"
+#include "../gldl.h"
 #include <stdio.h>
 
 #pragma comment(lib, "opengl32")
@@ -56,6 +56,32 @@ struct program
       }
       return ret;
    }
+   program &UpdateProgram(const char *vertex, const char *fragment)
+   {
+      glDeleteProgram(p);
+      GLint vertex_shader = CreateShader(GL_VERTEX_SHADER, vertex);
+      GLint fragment_shader = CreateShader(GL_FRAGMENT_SHADER, fragment);
+      p = glCreateProgram();
+      glAttachShader(p, vertex_shader);
+      glAttachShader(p, fragment_shader);
+      glLinkProgram(p);
+      GLint status;
+      glGetProgramiv(p, GL_LINK_STATUS, &status);
+      glDeleteShader(vertex_shader);
+      glDeleteShader(fragment_shader);
+      if (!status)
+      {
+         GLchar buffer[1024];
+         GLsizei length = 1024;
+         glGetProgramInfoLog(p, 1024, &length, buffer);
+         printf("%.*s\n", length, buffer);
+         glDeleteProgram(p);
+         p = 0;
+         return *this;
+      }
+      return *this;
+
+   }
    void Use()
    {
       glUseProgram(p);
@@ -87,7 +113,7 @@ struct Window
    }
    static void GLCallback(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei size, const GLubyte *message ,const void *ptr)
    {
-      printf("%.*s\n", size, message);
+      printf("%.*s\r", size, message);
    }
    Window()
    {
@@ -100,7 +126,7 @@ struct Window
    }
    bool Create(int width, int height, bool full_screen, const char *title = "OpenGL")
    {
-      wnd = CreateWindowA((LPCSTR)atom, title, 0, 0, 0, width, height, 0, 0, 0, this);
+      wnd = CreateWindowA((LPCSTR)atom, title, 0, width, height, width, height, 0, 0, 0, this);
       dc = GetDC(wnd);
 
       PIXELFORMATDESCRIPTOR pfd = { 0 };
@@ -128,7 +154,6 @@ struct Window
          {
             printf("Could not make current the new rc\n");
          }
-         GLint error;
          glDebugMessageCallback((GLDEBUGPROC)&Window::GLCallback, this);
          glDebugMessageControl(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, 0, GL_TRUE);
          glEnable(GL_DEBUG_OUTPUT);
@@ -136,7 +161,7 @@ struct Window
       }
       else
          this->rc = rc;
-      MoveWindow(wnd, 0, 0, width, height, TRUE);
+//      MoveWindow(wnd, 0, 0, width, height, TRUE);
       glViewport(0, 0, width, height);
       return true;
    }
@@ -155,92 +180,58 @@ struct Window
    }
 };
 
-int main(void)
+struct mem_file
+{
+   const char *content;
+   operator const char *()
+   {
+      return content;
+   }
+   HANDLE file;
+   HANDLE mapping;
+   mem_file(const char *name)
+   {
+      int retry = 10;
+      do
+      {
+         file = CreateFileA(name, GENERIC_ALL, 0, 0, OPEN_EXISTING, 0, 0);
+         if (file != INVALID_HANDLE_VALUE)
+            break;
+         Sleep(100);
+      } while (retry--);
+      if (file == INVALID_HANDLE_VALUE)
+      {
+         char message[1024];
+         FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM, 0, GetLastError(), 0, message, 1024, 0);
+         printf("Error: %s\n", message);
+         throw "File not found";
+      }
+      int size = GetFileSize(file, 0);
+      mapping = CreateFileMappingA(file, 0, PAGE_READONLY, 0, size, 0);
+      content = (char *)MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, size);
+   }
+   ~mem_file()
+   {
+      UnmapViewOfFile(content);
+      CloseHandle(mapping);
+      CloseHandle(file);
+   }
+};
+
+int main(void) try
 {
    Window wnd;
    wnd.debug = true;
    wnd.Create(512, 512, false);
+
+   char cwd[MAX_PATH];
+   GetCurrentDirectoryA(MAX_PATH, cwd);
+   HANDLE monitor = FindFirstChangeNotificationA(cwd, FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
+
+
+   program p = program::CreateProgram(mem_file("vertex.shader"), mem_file("fragment.shader"));
    
-   program p = program::CreateProgram(R"SHADER(
-#version 460
-layout (location=1) in vec2 pos;
-out vec4 uv;
-
-void main(void)
-{
-   uv = vec4(pos, 0, 1);
-   gl_Position = uv;
-}
-)SHADER", R"SHADER(
-#version 460
-
-in vec4 uv;
-layout (location=0) out vec4 color;
-
-vec2 hash22(vec2 p)
-{
-	vec3 p3 = fract(vec3(p.xyx) * vec3(.1031, .1030, .0973));
-    p3 += dot(p3, p3.yzx+33.33);
-    return fract((p3.xx+p3.yz)*p3.zy);
-
-}
-
-vec2 center(vec2 g)
-{
-  
-   return g + hash22(g);
-}
-
-float distance(vec3 x)
-{
-   vec2 pos = x.xy;
-   float d = 100;
-   for (int cx = 0; cx <= 1; cx ++)
-      for (int cy = 0; cy <= 1; cy ++)
-      {
-         vec2 dx = floor(pos - (0.5).xx) + vec2(cx,cy);
-         float t = length(x.xyz - vec3(center(dx), 0)) - 0.25;
-         d = min(d, t);
-      }
-   return d;
-}
-
-vec3 normal(vec3 x)
-{
-      float s = distance(x);
-      float fx = distance(x + vec3(0.001,0,0)) - s;
-      float fy = distance(x + vec3(0,0.001,0)) - s;
-      float fz = distance(x + vec3(0,0,0.001)) - s;
-
-      return vec3(fx, fy, fz) * 1000;
-}
-
-void main(void)
-{
-   vec4 x = vec4(0,0,-10,1);
-   vec4 d = vec4(uv.xy, 10, 0);
-   d /= length(d);
-   float s = 0;
-   for (int cx = 0; cx < 10; cx ++)
-   {
-      s = distance(x.xyz);
-      x += s * d;
-   }
-   if (s < 0.001)
-   {
-      vec3 norm = normal(x.xyz);
-
-      float n = max(0, dot(-norm, d.xyz));
-
-      color = vec4(n, n, 0, 0);
-   }
-   else
-      color = vec4(0,0,0,0);
-
-}
-)SHADER");
    
-
    float pos[8] =
    {
       -1,-1,
@@ -258,17 +249,34 @@ void main(void)
    glGenBuffers(1, &buffer);
    glBindBuffer(GL_ARRAY_BUFFER, buffer);
    glBufferData(GL_ARRAY_BUFFER, sizeof(pos), pos, GL_DYNAMIC_COPY);
-   glEnableVertexAttribArray(1);
-   glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, 0);
-   
+   glEnableVertexAttribArray(0);
+   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+   float time = 0;
+   float time0 = GetTickCount64() / 1000.f;
+
    while (wnd.Pump())
    {
+      time = GetTickCount64() / 1000.f - time0;
+      glUniform1f(1, time);
       glClear(GL_COLOR_BUFFER_BIT);
 
 
       glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
       glFlush();
       SwapBuffers(wnd.dc);
+
+      if (WAIT_OBJECT_0 == WaitForSingleObject(monitor, 0))
+      {
+         printf("\nChange!\n");
+         glUseProgram(0);
+         p.UpdateProgram(mem_file("vertex.shader"), mem_file("fragment.shader")).Use();
+         FindNextChangeNotification(monitor);
+      }
+
    }
 
+}
+catch (const char *error)
+{
+   printf("%s\n", error);
 }
